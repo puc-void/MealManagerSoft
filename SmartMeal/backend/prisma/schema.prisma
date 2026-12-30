@@ -1,0 +1,551 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
+}
+
+// ==========================================
+// ENUMS
+// ==========================================
+
+enum SystemRole {
+  SUPER_ADMIN
+  USER
+}
+
+enum MessRoleType {
+  MESS_ADMIN
+  MEAL_MANAGER
+  MEMBER
+}
+
+enum MealType {
+  LUNCH
+  DINNER
+}
+
+enum MealStatus {
+  ON
+  OFF
+}
+
+enum PaymentMethod {
+  CASH
+  BANK_TRANSFER
+  BKASH
+  NAGAD
+  ROCKET
+  OTHER
+}
+
+enum ApprovalStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+enum ExpenseAllocation {
+  MEAL_RATE
+  EQUAL
+  INDIVIDUAL
+  CUSTOM
+}
+
+enum TransactionType {
+  DEPOSIT
+  EXPENSE
+  MEAL_CHARGE
+  REFUND
+  SETTLEMENT_ADJUSTMENT
+  CARRY_FORWARD
+}
+
+enum SettlementStatus {
+  DRAFT
+  APPROVED
+  LOCKED
+}
+
+enum InvitationStatus {
+  PENDING
+  ACCEPTED
+  EXPIRED
+  REVOKED
+}
+
+enum NotificationType {
+  DEPOSIT_SUBMITTED
+  DEPOSIT_APPROVED
+  DEPOSIT_REJECTED
+  EXPENSE_ADDED
+  EXPENSE_UPDATED
+  MEAL_UPDATED
+  CUTOFF_REMINDER
+  SETTLEMENT_READY
+  DUES_REMINDER
+  ANNOUNCEMENT
+  SYSTEM
+}
+
+// ==========================================
+// 1. USER & AUTHENTICATION
+// ==========================================
+
+model User {
+  id                     String     @id @default(uuid())
+  email                  String     @unique
+  passwordHash           String
+  fullName               String
+  phone                  String?
+  avatarUrl              String?
+  systemRole             SystemRole @default(USER)
+  isActive               Boolean    @default(true)
+  isEmailVerified        Boolean    @default(false)
+  emailVerifyToken       String?
+  passwordResetToken     String?
+  passwordResetExpiresAt DateTime?
+  preferredLanguage      String     @default("en")
+  lastLoginAt            DateTime?
+  createdAt              DateTime   @default(now())
+  updatedAt              DateTime   @updatedAt
+
+  refreshTokens  RefreshToken[]
+  memberships    MessMember[]
+  notifications  Notification[]
+  auditLogs      AuditLog[]
+  sentInvites    Invitation[]   @relation("InvitedBy")
+  announcements  Announcement[]
+
+  @@index([email])
+}
+
+model RefreshToken {
+  id         String    @id @default(uuid())
+  userId     String
+  tokenHash  String    @unique
+  expiresAt  DateTime
+  revokedAt  DateTime?
+  replacedBy String?
+  userAgent  String?
+  ipAddress  String?
+  createdAt  DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([expiresAt])
+}
+
+// ==========================================
+// 2. MESS & MULTI-TENANCY
+// ==========================================
+
+model Mess {
+  id          String   @id @default(uuid())
+  name        String
+  slug        String   @unique
+  description String?
+  address     String?
+  logoUrl     String?
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  settings          MessSettings?
+  members           MessMember[]
+  invitations       Invitation[]
+  meals             Meal[]
+  mealMenus         MealMenu[]
+  deposits          Deposit[]
+  bazarTrips        BazarTrip[]
+  expenseCategories ExpenseCategory[]
+  expenses          Expense[]
+  transactions      Transaction[]
+  settlements       MonthlySettlement[]
+  announcements     Announcement[]
+  auditLogs         AuditLog[]
+  notifications     Notification[]
+
+  @@index([slug])
+}
+
+model MessSettings {
+  id                   String   @id @default(uuid())
+  messId               String   @unique
+  timezone             String   @default("Asia/Dhaka")
+  lunchCutoffTime      String   @default("10:00")
+  dinnerCutoffTime     String   @default("17:00")
+  currency             String   @default("BDT")
+  currencySymbol       String   @default("৳")
+  allowMemberMealEdit  Boolean  @default(true)
+  autoCarryForward     Boolean  @default(true)
+  defaultMealStatus    MealStatus @default(ON)
+  createdAt            DateTime @default(now())
+  updatedAt            DateTime @updatedAt
+
+  mess Mess @relation(fields: [messId], references: [id], onDelete: Cascade)
+}
+
+// ==========================================
+// 3. RBAC & MEMBERSHIP
+// ==========================================
+
+model Role {
+  id          String   @id @default(uuid())
+  name        MessRoleType @unique
+  description String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  permissions Permission[]
+  members     MessMember[]
+}
+
+model Permission {
+  id          String   @id @default(uuid())
+  key         String   @unique
+  description String?
+  createdAt   DateTime @default(now())
+
+  roles Role[]
+}
+
+model MessMember {
+  id         String    @id @default(uuid())
+  messId     String
+  userId     String
+  roleId     String
+  nickname   String?
+  roomNumber String?
+  isActive   Boolean   @default(true)
+  joinedAt   DateTime  @default(now())
+  leftAt     DateTime?
+  createdAt  DateTime  @default(now())
+  updatedAt  DateTime  @updatedAt
+
+  mess            Mess             @relation(fields: [messId], references: [id], onDelete: Cascade)
+  user            User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  role            Role             @relation(fields: [roleId], references: [id])
+  meals           Meal[]
+  deposits        Deposit[]        @relation("MemberDeposits")
+  approvedDeposits Deposit[]       @relation("ApprovedDeposits")
+  bazarTrips      BazarTrip[]
+  paidExpenses    Expense[]        @relation("PaidByMember")
+  assignedExpenses Expense[]       @relation("AssignedToMember")
+  transactions    Transaction[]
+  settlementItems SettlementItem[]
+
+  @@unique([messId, userId])
+  @@index([messId, isActive])
+  @@index([userId])
+}
+
+model Invitation {
+  id          String           @id @default(uuid())
+  messId      String
+  invitedById String
+  email       String?
+  code        String           @unique
+  roleType    MessRoleType     @default(MEMBER)
+  status      InvitationStatus @default(PENDING)
+  expiresAt   DateTime
+  acceptedAt  DateTime?
+  createdAt   DateTime         @default(now())
+  updatedAt   DateTime         @updatedAt
+
+  mess      Mess @relation(fields: [messId], references: [id], onDelete: Cascade)
+  invitedBy User @relation("InvitedBy", fields: [invitedById], references: [id], onDelete: Cascade)
+
+  @@index([messId, status])
+  @@index([code])
+}
+
+// ==========================================
+// 4. TWO-MEAL SYSTEM (LUNCH & DINNER ONLY)
+// ==========================================
+
+model Meal {
+  id              String     @id @default(uuid())
+  messId          String
+  memberId        String
+  mealDate        DateTime   @db.Date
+  mealType        MealType
+  status          MealStatus @default(ON)
+  isAdminOverride Boolean    @default(false)
+  note            String?
+  createdAt       DateTime   @default(now())
+  updatedAt       DateTime   @updatedAt
+
+  mess   Mess       @relation(fields: [messId], references: [id], onDelete: Cascade)
+  member MessMember @relation(fields: [memberId], references: [id], onDelete: Cascade)
+
+  @@unique([memberId, mealDate, mealType])
+  @@index([messId, mealDate])
+  @@index([messId, mealDate, mealType, status])
+}
+
+model MealMenu {
+  id          String   @id @default(uuid())
+  messId      String
+  menuDate    DateTime @db.Date
+  mealType    MealType
+  items       String
+  notes       String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  mess Mess @relation(fields: [messId], references: [id], onDelete: Cascade)
+
+  @@unique([messId, menuDate, mealType])
+  @@index([messId, menuDate])
+}
+
+// ==========================================
+// 5. FINANCIALS: DEPOSITS, BAZAR, EXPENSES
+// ==========================================
+
+model Deposit {
+  id            String         @id @default(uuid())
+  messId        String
+  memberId      String
+  amount        Decimal        @db.Decimal(12, 2)
+  paymentMethod PaymentMethod  @default(CASH)
+  transactionRef String?
+  receiptUrl    String?
+  notes         String?
+  status        ApprovalStatus @default(PENDING)
+  depositDate   DateTime       @db.Date
+  approvedById  String?
+  approvedAt    DateTime?
+  rejectedReason String?
+  createdAt     DateTime       @default(now())
+  updatedAt     DateTime       @updatedAt
+
+  mess       Mess        @relation(fields: [messId], references: [id], onDelete: Cascade)
+  member     MessMember  @relation("MemberDeposits", fields: [memberId], references: [id], onDelete: Cascade)
+  approvedBy MessMember? @relation("ApprovedDeposits", fields: [approvedById], references: [id])
+  transaction Transaction?
+
+  @@index([messId, status])
+  @@index([messId, depositDate])
+  @@index([memberId])
+}
+
+model BazarTrip {
+  id          String   @id @default(uuid())
+  messId      String
+  buyerId     String
+  purchaseDate DateTime @db.Date
+  shopName    String?
+  description String?
+  receiptUrl  String?
+  totalAmount Decimal  @db.Decimal(12, 2)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  mess    Mess        @relation(fields: [messId], references: [id], onDelete: Cascade)
+  buyer   MessMember  @relation(fields: [buyerId], references: [id])
+  items   BazarItem[]
+  expense Expense?
+
+  @@index([messId, purchaseDate])
+  @@index([buyerId])
+}
+
+model BazarItem {
+  id          String   @id @default(uuid())
+  bazarTripId String
+  itemName    String
+  category    String
+  quantity    Decimal  @db.Decimal(10, 3)
+  unit        String
+  unitPrice   Decimal  @db.Decimal(12, 2)
+  totalPrice  Decimal  @db.Decimal(12, 2)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  bazarTrip BazarTrip @relation(fields: [bazarTripId], references: [id], onDelete: Cascade)
+
+  @@index([bazarTripId])
+}
+
+model ExpenseCategory {
+  id        String   @id @default(uuid())
+  messId    String
+  name      String
+  isDefault Boolean  @default(false)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  mess     Mess      @relation(fields: [messId], references: [id], onDelete: Cascade)
+  expenses Expense[]
+
+  @@unique([messId, name])
+}
+
+model Expense {
+  id               String            @id @default(uuid())
+  messId           String
+  categoryId       String
+  paidById         String
+  assignedMemberId String?
+  bazarTripId      String?           @unique
+  title            String
+  description      String?
+  amount           Decimal           @db.Decimal(12, 2)
+  paymentMethod    PaymentMethod     @default(CASH)
+  allocationType   ExpenseAllocation @default(MEAL_RATE)
+  customSplits     Json?
+  status           ApprovalStatus    @default(APPROVED)
+  expenseDate      DateTime          @db.Date
+  receiptUrl       String?
+  createdAt        DateTime          @default(now())
+  updatedAt        DateTime          @updatedAt
+
+  mess           Mess            @relation(fields: [messId], references: [id], onDelete: Cascade)
+  category       ExpenseCategory @relation(fields: [categoryId], references: [id])
+  paidBy         MessMember      @relation("PaidByMember", fields: [paidById], references: [id])
+  assignedMember MessMember?     @relation("AssignedToMember", fields: [assignedMemberId], references: [id])
+  bazarTrip      BazarTrip?      @relation(fields: [bazarTripId], references: [id])
+  transaction    Transaction?
+
+  @@index([messId, expenseDate])
+  @@index([messId, categoryId])
+  @@index([messId, status])
+}
+
+model Transaction {
+  id            String          @id @default(uuid())
+  messId        String
+  memberId      String?
+  depositId     String?         @unique
+  expenseId     String?         @unique
+  type          TransactionType
+  amount        Decimal         @db.Decimal(12, 2)
+  description   String
+  referenceDate DateTime        @db.Date
+  createdAt     DateTime        @default(now())
+
+  mess    Mess        @relation(fields: [messId], references: [id], onDelete: Cascade)
+  member  MessMember? @relation(fields: [memberId], references: [id])
+  deposit Deposit?    @relation(fields: [depositId], references: [id])
+  expense Expense?    @relation(fields: [expenseId], references: [id])
+
+  @@index([messId, referenceDate])
+  @@index([memberId])
+}
+
+// ==========================================
+// 6. MONTHLY SETTLEMENTS
+// ==========================================
+
+model MonthlySettlement {
+  id            String           @id @default(uuid())
+  messId        String
+  month         Int
+  year          Int
+  totalLunch    Int
+  totalDinner   Int
+  totalMeals    Int
+  totalMealCost Decimal          @db.Decimal(12, 2)
+  totalOtherCost Decimal         @db.Decimal(12, 2)
+  totalDeposits Decimal          @db.Decimal(12, 2)
+  mealRate      Decimal          @db.Decimal(12, 4)
+  status        SettlementStatus @default(DRAFT)
+  approvedAt    DateTime?
+  lockedAt      DateTime?
+  createdAt     DateTime         @default(now())
+  updatedAt     DateTime         @updatedAt
+
+  mess  Mess             @relation(fields: [messId], references: [id], onDelete: Cascade)
+  items SettlementItem[]
+
+  @@unique([messId, month, year])
+  @@index([messId, year, month])
+}
+
+model SettlementItem {
+  id                String   @id @default(uuid())
+  settlementId      String
+  memberId          String
+  lunchCount        Int
+  dinnerCount       Int
+  totalMeals        Int
+  mealCost          Decimal  @db.Decimal(12, 2)
+  additionalCharges Decimal  @db.Decimal(12, 2)
+  approvedDeposits  Decimal  @db.Decimal(12, 2)
+  previousBalance   Decimal  @db.Decimal(12, 2) @default(0)
+  netBalance        Decimal  @db.Decimal(12, 2)
+  carriedForward    Boolean  @default(false)
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  settlement MonthlySettlement @relation(fields: [settlementId], references: [id], onDelete: Cascade)
+  member     MessMember        @relation(fields: [memberId], references: [id])
+
+  @@unique([settlementId, memberId])
+}
+
+// ==========================================
+// 7. NOTIFICATIONS, ANNOUNCEMENTS, AUDIT
+// ==========================================
+
+model Notification {
+  id        String           @id @default(uuid())
+  userId    String
+  messId    String?
+  type      NotificationType
+  title     String
+  message   String
+  metadata  Json?
+  isRead    Boolean          @default(false)
+  readAt    DateTime?
+  createdAt DateTime         @default(now())
+
+  user User  @relation(fields: [userId], references: [id], onDelete: Cascade)
+  mess Mess? @relation(fields: [messId], references: [id], onDelete: Cascade)
+
+  @@index([userId, isRead])
+  @@index([messId])
+}
+
+model Announcement {
+  id        String   @id @default(uuid())
+  messId    String
+  authorId  String
+  title     String
+  content   String
+  isPinned  Boolean  @default(false)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  mess   Mess @relation(fields: [messId], references: [id], onDelete: Cascade)
+  author User @relation(fields: [authorId], references: [id])
+
+  @@index([messId, createdAt])
+}
+
+model AuditLog {
+  id          String   @id @default(uuid())
+  messId      String?
+  actorId     String
+  action      String
+  entityType  String
+  entityId    String
+  beforeValue Json?
+  afterValue  Json?
+  ipAddress   String?
+  createdAt   DateTime @default(now())
+
+  mess  Mess? @relation(fields: [messId], references: [id], onDelete: SetNull)
+  actor User  @relation(fields: [actorId], references: [id])
+
+  @@index([messId, createdAt])
+  @@index([actorId])
+  @@index([entityType, entityId])
+}
+
